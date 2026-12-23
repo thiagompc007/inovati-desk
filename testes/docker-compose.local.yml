@@ -1,0 +1,24 @@
+# Servidor de teste neste computador (Docker Desktop). Não use na VPS.
+# Subir:   IP_LOCAL=192.168.x.x docker compose -f testes/docker-compose.local.yml up -d
+# Parar:   docker compose -f testes/docker-compose.local.yml down
+# A chave fica em testes/dados e é diferente da chave do servidor real.
+name: inovatidesk-local
+x-comum: &comum
+  image: rustdesk/rustdesk-server:1.1.16@sha256:8ecdab65deb7c84652a626380e31d11a8f1fbafd97916d57f95c20628f943c00
+  volumes:
+    - ./dados:/root
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  hbbs:
+    <<: *comum
+    container_name: inovatidesk-local-hbbs
+    command: hbbs -r ${IP_LOCAL:-127.0.0.1}:21117 -k _
+    ports: ["21115:21115", "21116:21116", "21116:21116/udp"]
+  hbbr:
+    <<: *comum
+    container_name: inovatidesk-local-hbbr
+    command: hbbr -k _
+    ports: ["21117:21117"]
+    depends_on: [hbbs]

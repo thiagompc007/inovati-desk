@@ -22,6 +22,7 @@ env:
   RUST_VERSION: "1.75"
   LLVM_VERSION: "15.0.6"
   FLUTTER_VERSION: "3.24.5"
+  FLUTTER_SHA256: b8a7485acd3c6fb23a76b7ac09f89e8d93d62fbff7147c6f5f8c5686d949eeac
   FLUTTER_BRIDGE_VERSION: "3.22.3"
   CARGO_EXPAND_VERSION: "1.0.95"
   FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
@@ -83,9 +84,44 @@ jobs:
             ./flutter/lib/generated_bridge.freezed.dart
             ./flutter/macos/Runner/bridge_generated.h
 
+  bibliotecas:
+    name: Bibliotecas de vídeo
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - name: Baixar RustDesk
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ env.RUSTDESK_COMMIT }}
+          persist-credentials: false
+          submodules: recursive
+
+      - name: vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Cache das bibliotecas de vídeo
+        uses: actions/cache@6f8efc29b200d32929f49075959781ed54ec270c # v3
+        with:
+          path: C:\vcpkg-cache
+          key: vcpkg-${{ env.VCPKG_COMMIT_ID }}-${{ env.VERSION }}
+
+      - name: Bibliotecas de vídeo
+        shell: bash
+        env:
+          VCPKG_BINARY_SOURCES: 'clear;files,C:\vcpkg-cache,readwrite'
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        run: |
+          mkdir -p /c/vcpkg-cache
+          "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+
   windows:
     name: Windows x64
-    needs: ponte
+    needs: [ponte, bibliotecas]
     runs-on: windows-2022
     timeout-minutes: 240
     steps:
@@ -127,11 +163,20 @@ jobs:
           version: ${{ env.LLVM_VERSION }}
 
       - name: Flutter
-        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          architecture: x64
+        # A subosito/flutter-action precisa do unzip, que a imagem windows-2022 não traz mais.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $destino = "C:\hostedtoolcache\windows\flutter\stable-$env:FLUTTER_VERSION-x64"
+          $zip = "$env:RUNNER_TEMP\flutter.zip"
+          curl.exe -fsSL --retry 5 -o $zip "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_$env:FLUTTER_VERSION-stable.zip"
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:FLUTTER_SHA256) { throw 'flutter.zip: SHA-256 diferente' }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\flutter-zip", (Split-Path $destino) | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf $zip -C "$env:RUNNER_TEMP\flutter-zip"
+          if ($LASTEXITCODE -ne 0) { throw 'falha ao extrair o Flutter' }
+          Move-Item "$env:RUNNER_TEMP\flutter-zip\flutter" $destino
+          "FLUTTER_ROOT=$destino" >> $env:GITHUB_ENV
+          "PUB_CACHE=$destino\.pub-cache" >> $env:GITHUB_ENV
+          "$destino\bin", "$destino\bin\cache\dart-sdk\bin" >> $env:GITHUB_PATH
 
       - name: Motor Flutter do RustDesk
         run: |
@@ -182,6 +227,16 @@ jobs:
           mkdir -p /c/vcpkg-cache
           "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
 
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+
+      - name: Modo de privacidade
+        run: |
+          git clone https://github.com/rustdesk-org/RustDeskTempTopMostWindow topmost
+          git -C topmost checkout ${{ env.TOPMOST_COMMIT }}
+          msbuild topmost/WindowInjection/WindowInjection.vcxproj -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path topmost/WindowInjection/x64/Release/WindowInjection.dll)) { throw 'WindowInjection.dll não foi gerada' }
+
       - name: Compilar
         run: |
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
@@ -194,15 +249,6 @@ jobs:
           Remove-Item -Path usbmmidd_v2\Win32 -Recurse
           Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
           mv -Force .\usbmmidd_v2 ./pacote
-
-      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
-
-      - name: Modo de privacidade
-        run: |
-          git clone https://github.com/rustdesk-org/RustDeskTempTopMostWindow topmost
-          git -C topmost checkout ${{ env.TOPMOST_COMMIT }}
-          msbuild topmost/WindowInjection/WindowInjection.vcxproj -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cp topmost/WindowInjection/x64/Release/WindowInjection.dll ./pacote/
 
       - name: Empacotar
