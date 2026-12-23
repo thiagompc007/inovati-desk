@@ -1,0 +1,10 @@
+{
+  "nome": "InovatiDesk",
+  "empresa": "Inovati",
+  "site": "",
+  "servidor": "",
+  "chave_publica": "",
+  "codigo_fonte": "",
+  "rustdesk_versao": "1.5.5",
+  "rustdesk_commit": "c8fcee54fa301850cbe22190e0c2dc38ba4f67bf"
+}

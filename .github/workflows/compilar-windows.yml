@@ -1,0 +1,235 @@
+# Gera o Inovati Desk para Windows 64 bits.
+# Rodar em: GitHub > Actions > Compilar Windows > Run workflow.
+# Os passos seguem o flutter-build.yml oficial do RustDesk 1.5.5; o código dele
+# fica na raiz e este repositório na pasta "inovati".
+name: Compilar Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      teste:
+        description: "Compilação de teste (servidor fictício, não distribuir)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  RUSTDESK_COMMIT: c8fcee54fa301850cbe22190e0c2dc38ba4f67bf
+  VERSION: "1.5.5"
+  NOME: InovatiDesk
+  RUST_VERSION: "1.75"
+  LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  FLUTTER_BRIDGE_VERSION: "3.22.3"
+  CARGO_EXPAND_VERSION: "1.0.95"
+  FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  TOPMOST_COMMIT: ecd8d6a139eee76845ea66423fb739af450fda90
+  PYTHONUTF8: "1"
+
+jobs:
+  ponte:
+    name: Ponte Flutter/Rust
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Baixar RustDesk
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ env.RUSTDESK_COMMIT }}
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Dependências
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y clang cmake curl gcc git g++ libclang-dev libgtk-3-dev llvm-dev nasm ninja-build pkg-config wget
+
+      - name: Rust
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-unknown-linux-gnu
+          components: rustfmt
+
+      - name: Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_BRIDGE_VERSION }}
+
+      - name: Gerar ponte
+        shell: bash
+        run: |
+          cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
+          cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_RUST_BRIDGE_VERSION }} --features "uuid" --locked
+          sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+          git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          pushd flutter && flutter pub get --enforce-lockfile && popd
+          ~/.cargo/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ponte
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            ./src/bridge_generated.rs
+            ./src/bridge_generated.io.rs
+            ./flutter/lib/generated_bridge.dart
+            ./flutter/lib/generated_bridge.freezed.dart
+            ./flutter/macos/Runner/bridge_generated.h
+
+  windows:
+    name: Windows x64
+    needs: ponte
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - name: Baixar RustDesk
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ env.RUSTDESK_COMMIT }}
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Baixar Inovati Desk
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          path: inovati
+          persist-credentials: false
+
+      - name: Aplicar marca e servidor
+        shell: bash
+        env:
+          TESTE: ${{ inputs.teste }}
+        run: |
+          pip3 install pillow
+          EXTRA=()
+          if [ "$TESTE" = "true" ]; then
+            # Domínio reservado que nunca resolve e chave zerada: não conecta em lugar nenhum.
+            EXTRA=(--servidor servidor-de-teste.invalid --chave-publica "$(head -c 32 /dev/zero | base64)")
+          fi
+          python3 inovati/ferramentas/aplicar_marca.py . --codigo-fonte "https://github.com/$GITHUB_REPOSITORY" "${EXTRA[@]}"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ponte
+          path: ./
+
+      - name: LLVM
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      - name: Motor Flutter do RustDesk
+        run: |
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 diferente' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/* C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+
+      - name: Correção do Flutter
+        shell: bash
+        run: |
+          RAIZ_FLUTTER="$(dirname "$(dirname "$(which flutter)")")"
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff "$RAIZ_FLUTTER"
+          cd "$RAIZ_FLUTTER"
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      - name: Pacotes Flutter
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Rust
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt
+
+      - name: vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Cache das bibliotecas de vídeo
+        uses: actions/cache@6f8efc29b200d32929f49075959781ed54ec270c # v3
+        with:
+          path: C:\vcpkg-cache
+          key: vcpkg-${{ env.VCPKG_COMMIT_ID }}-${{ env.VERSION }}
+
+      - name: Bibliotecas de vídeo
+        shell: bash
+        env:
+          VCPKG_BINARY_SOURCES: 'clear;files,C:\vcpkg-cache,readwrite'
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        run: |
+          mkdir -p /c/vcpkg-cache
+          "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+
+      - name: Compilar
+        run: |
+          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mv ./flutter/build/windows/x64/runner/Release ./pacote
+
+          Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
+          if ((Get-FileHash usbmmidd_v2.zip -Algorithm SHA256).Hash -ne '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51') { throw 'usbmmidd_v2.zip: SHA-256 diferente' }
+          Expand-Archive usbmmidd_v2.zip -DestinationPath .
+          Remove-Item -Path usbmmidd_v2\Win32 -Recurse
+          Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
+          mv -Force .\usbmmidd_v2 ./pacote
+
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+
+      - name: Modo de privacidade
+        run: |
+          git clone https://github.com/rustdesk-org/RustDeskTempTopMostWindow topmost
+          git -C topmost checkout ${{ env.TOPMOST_COMMIT }}
+          msbuild topmost/WindowInjection/WindowInjection.vcxproj -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cp topmost/WindowInjection/x64/Release/WindowInjection.dll ./pacote/
+
+      - name: Empacotar
+        shell: bash
+        run: |
+          # O instalador copia a pasta e procura <nome>.exe para criar o serviço.
+          mv ./pacote/rustdesk.exe "./pacote/$NOME.exe"
+          RES="$(find ./flutter/build -name Runner.res | head -1)"
+          [ -n "$RES" ] && cp "$RES" ./libs/portable/Runner.res
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd ./libs/portable
+          pip3 install -r requirements.txt
+          python3 ./generate.py -f ../../pacote/ -o . -e "../../pacote/$NOME.exe"
+          popd
+          mkdir -p saida
+          # Mesmo programa; o nome terminado em "install.exe" abre direto na instalação.
+          cp ./target/release/rustdesk-portable-packer.exe "saida/$NOME.exe"
+          cp ./target/release/rustdesk-portable-packer.exe "saida/$NOME-install.exe"
+
+      - name: Conferir versão
+        run: |
+          $v = (& ".\pacote\$env:NOME.exe" --version | Out-String).Trim()
+          if ($v -cne $env:VERSION) { throw "O programa respondeu '$v', esperado '$env:VERSION'" }
+          Get-ChildItem saida\*.exe | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Tee-Object saida/SHA256.txt
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: InovatiDesk-windows-x64${{ inputs.teste && '-TESTE' || '' }}
+          path: saida
+          if-no-files-found: error

@@ -1,0 +1,28 @@
+# Servidor do Inovati Desk (RustDesk Server OSS).
+#   hbbs: registra os IDs e apresenta um computador ao outro
+#   hbbr: retransmite a conexão quando os dois lados não se alcançam direto
+#
+# "-k _" obriga o uso da chave pública do servidor. Sem isso no hbbr, qualquer
+# pessoa na internet poderia usar a VPS como retransmissor.
+x-comum: &comum
+  image: rustdesk/rustdesk-server:1.1.16@sha256:8ecdab65deb7c84652a626380e31d11a8f1fbafd97916d57f95c20628f943c00
+  network_mode: host
+  restart: unless-stopped
+  volumes:
+    - ./dados:/root
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+services:
+  hbbs:
+    <<: *comum
+    container_name: inovatidesk-hbbs
+    command: hbbs -r ${SERVIDOR:?defina SERVIDOR no arquivo .env}:21117 -k _
+  hbbr:
+    <<: *comum
+    container_name: inovatidesk-hbbr
+    command: hbbr -k _
+    depends_on: [hbbs]

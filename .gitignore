@@ -1,0 +1,7 @@
+# Código do RustDesk: é baixado na compilação, na versão fixada em marca/config.json
+/cliente/
+# Chave privada e banco do servidor nunca entram no repositório
+servidor/dados/
+servidor/.env
+testes/dados/
+__pycache__/
